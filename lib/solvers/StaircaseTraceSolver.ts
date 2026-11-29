@@ -9,26 +9,29 @@ export interface StaircaseTraceParams {
   minStaircaseLengthMm?: number
   maxStairStepLengthMm?: number
 }
+
 type Step = {
   direction: number
   parts: TraceSegment[]
   lengthMm: number
 }
 
-function direction(s: TraceSegment): number {
-  const angle =
-    ((Math.atan2(s.end.y - s.start.y, s.end.x - s.start.x) * 180) / Math.PI +
-      360) %
-    360
-  return angle
-}
-function angleDistance(a: number, b: number): number {
-  return Math.abs(((a - b + 540) % 360) - 180)
-}
-
 /** Repeated alternating forward bends are a style issue at any absolute angle. */
 export class StaircaseTraceSolver extends SegmentIssueSolver {
   private bendCounts = new Map<TraceSegment, number>()
+
+  private getSegmentHeading(s: TraceSegment): number {
+    return (
+      ((Math.atan2(s.end.y - s.start.y, s.end.x - s.start.x) * 180) / Math.PI +
+        360) %
+      360
+    )
+  }
+
+  private getAngleDistance(a: number, b: number): number {
+    return Math.abs(((a - b + 540) % 360) - 180)
+  }
+
   constructor(public params: StaircaseTraceParams) {
     super({ ...params.ctx, segments: [] })
     const minBends = params.minStaircaseBends ?? 6
@@ -45,19 +48,36 @@ export class StaircaseTraceSolver extends SegmentIssueSolver {
     for (const chain of getConnectedTraceSegments(params.ctx)) {
       const steps: Step[] = []
       for (const s of chain) {
-        const heading = direction(s)
+        const heading = this.getSegmentHeading(s)
         const last = steps.at(-1)
         // Redundant points cannot fabricate extra bends or shorten long steps.
-        if (last && angleDistance(last.direction, heading) <= 4 + 1e-10) {
+        if (
+          last &&
+          this.getAngleDistance(last.direction, heading) <= 4 + 1e-10
+        ) {
           last.parts.push(s)
           last.lengthMm += s.lengthMm
-        } else
+        } else {
           steps.push({ direction: heading, parts: [s], lengthMm: s.lengthMm })
+        }
       }
+
+      const remainingLength = new Array<number>(steps.length).fill(0)
+      for (let idx = steps.length - 1; idx >= 0; idx--) {
+        if (steps[idx].lengthMm <= maxStep + 1e-9) {
+          remainingLength[idx] =
+            steps[idx].lengthMm + (remainingLength[idx + 1] ?? 0)
+        }
+      }
+
       for (let i = 0; i < steps.length - 1; ) {
-        const a = steps[i],
-          b = steps[i + 1]
-        const difference = angleDistance(a.direction, b.direction)
+        if (remainingLength[i] + 1e-9 < minLength) {
+          i++
+          continue
+        }
+        const a = steps[i]
+        const b = steps[i + 1]
+        const difference = this.getAngleDistance(a.direction, b.direction)
         if (
           difference < 15 - 1e-10 ||
           difference > 90 + 1e-10 ||
@@ -70,14 +90,15 @@ export class StaircaseTraceSolver extends SegmentIssueSolver {
         let end = i + 2
         while (
           end < steps.length &&
-          angleDistance(
+          this.getAngleDistance(
             steps[end].direction,
             steps[i + ((end - i) % 2)].direction,
           ) <=
             4 + 1e-10 &&
           steps[end].lengthMm <= maxStep + 1e-9
-        )
+        ) {
           end++
+        }
         const parts = steps.slice(i, end).flatMap((s) => s.parts)
         const lengthMm = parts.reduce((n, s) => n + s.lengthMm, 0)
         if (end - i - 1 >= minBends && lengthMm + 1e-9 >= minLength) {
@@ -92,12 +113,46 @@ export class StaircaseTraceSolver extends SegmentIssueSolver {
           candidates.push(candidate)
           this.bendCounts.set(candidate, end - i - 1)
           i = end
-        } else i = end - 1
+        } else if (
+          end < steps.length &&
+          steps[end].lengthMm <= maxStep + 1e-9
+        ) {
+          let nextStart = end - 1
+          for (let candidate = i + 1; candidate < end - 1; candidate++) {
+            const pairAngle = this.getAngleDistance(
+              steps[candidate].direction,
+              steps[candidate + 1].direction,
+            )
+            if (pairAngle < 15 - 1e-10 || pairAngle > 90 + 1e-10) continue
+            let reachesPastEnd = true
+            for (let stepIdx = candidate + 2; stepIdx <= end; stepIdx++) {
+              const refIdx = candidate + ((stepIdx - candidate) % 2)
+              if (
+                this.getAngleDistance(
+                  steps[stepIdx].direction,
+                  steps[refIdx].direction,
+                ) >
+                4 + 1e-10
+              ) {
+                reachesPastEnd = false
+                break
+              }
+            }
+            if (reachesPastEnd) {
+              nextStart = candidate
+              break
+            }
+          }
+          i = nextStart
+        } else {
+          i = end - 1
+        }
       }
     }
     this.ctx = { ...params.ctx, segments: candidates }
     this.MAX_ITERATIONS = candidates.length + 2
   }
+
   override checkSegment(s: TraceSegment): PcbTraceStaircase {
     const bendCount = this.bendCounts.get(s)!
     return {
@@ -110,9 +165,11 @@ export class StaircaseTraceSolver extends SegmentIssueSolver {
       message: `${s.pcbTraceId} route ${s.startRouteIndex} → ${s.endRouteIndex} on ${s.layer} has ${bendCount} alternating staircase bends over ${s.lengthMm.toFixed(3)} mm`,
     }
   }
+
   override visualize() {
     return visualizeIssues(this.params.ctx, this.issues)
   }
+
   override getConstructorParams(): [StaircaseTraceParams] {
     return [this.params]
   }
