@@ -59,6 +59,14 @@ export class PcbStyleAnalysisPipeline extends BasePipelineSolver<CircuitJson> {
     super(circuitJson)
     // Odd-angle selection still requires the length eligibility stage.
     if (options.issueTypes) {
+      const supportedIssueTypes = new Set<string>([
+        "PcbTraceSegmentOddAngle",
+        "PcbTraceStaircase",
+      ])
+      for (const issueType of options.issueTypes) {
+        if (!supportedIssueTypes.has(issueType))
+          throw new Error(`Unsupported issueType: ${String(issueType)}`)
+      }
       const oddAngles = options.issueTypes.includes("PcbTraceSegmentOddAngle")
       const staircases = options.issueTypes.includes("PcbTraceStaircase")
       this.pipelineDef = this.pipelineDef.filter((step) =>

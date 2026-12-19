@@ -94,7 +94,7 @@ async function main() {
     )
   const circuitJson = input as CircuitJson
   if (
-    values["issue-type"] &&
+    values["issue-type"] !== undefined &&
     !["odd-angle", "staircase"].includes(values["issue-type"])
   )
     throw new Error("--issue-type must be odd-angle or staircase")

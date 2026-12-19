@@ -4,10 +4,15 @@ function endpoint(p: PcbTraceRoutePoint, outgoing: boolean): Point {
   if (p.route_type === "through_pad") return outgoing ? p.end : p.start
   return { x: p.x, y: p.y }
 }
-function layer(p: PcbTraceRoutePoint, outgoing: boolean): string {
-  if (p.route_type === "wire") return p.layer
-  if (p.route_type === "via") return outgoing ? p.to_layer : p.from_layer
-  return outgoing ? p.end_layer : p.start_layer
+function connectsOnLayer(
+  p: PcbTraceRoutePoint,
+  targetLayer: string,
+  outgoing: boolean,
+): boolean {
+  if (p.route_type === "wire") return p.layer === targetLayer
+  if (p.route_type === "via")
+    return p.from_layer === targetLayer || p.to_layer === targetLayer
+  return (outgoing ? p.end_layer : p.start_layer) === targetLayer
 }
 /** Enumerate physical planar wires without bridging layer changes or pad interiors. */
 export function buildAnalysisContext(
@@ -37,7 +42,13 @@ export function buildAnalysisContext(
       if (!supported(a) || !supported(b))
         throw new Error(item.pcb_trace_id + ": unsupported route point at " + i)
       if (a.route_type !== "wire" && b.route_type !== "wire") continue
-      if (layer(a, true) !== layer(b, false)) continue
+      const wire = a.route_type === "wire" ? a : b
+      const segmentLayer = wire.layer
+      if (
+        !connectsOnLayer(a, segmentLayer, true) ||
+        !connectsOnLayer(b, segmentLayer, false)
+      )
+        continue
       const start = endpoint(a, true)
       const end = endpoint(b, false)
       if (![start.x, start.y, end.x, end.y].every(Number.isFinite))
@@ -46,13 +57,16 @@ export function buildAnalysisContext(
         )
       const lengthMm = Math.hypot(end.x - start.x, end.y - start.y)
       if (lengthMm <= 1e-9) continue
-      const wire = a.route_type === "wire" ? a : b
-      const width =
-        wire.route_type === "wire"
-          ? Math.max(wire.width, wire.end_width ?? wire.width)
-          : 0
-      if (!Number.isFinite(width) || width <= 0)
+      const startWidth = wire.width
+      const endWidth = wire.end_width ?? wire.width
+      if (
+        !Number.isFinite(startWidth) ||
+        startWidth <= 0 ||
+        !Number.isFinite(endWidth) ||
+        endWidth <= 0
+      )
         throw new Error(item.pcb_trace_id + ": invalid wire width at " + i)
+      const width = Math.max(startWidth, endWidth)
       segments.push({
         pcbTraceId: item.pcb_trace_id,
         sourceTraceId: item.source_trace_id,
@@ -61,7 +75,7 @@ export function buildAnalysisContext(
         circuitJsonIndex,
         startRouteIndex: i,
         endRouteIndex: i + 1,
-        layer: layer(a, true),
+        layer: segmentLayer,
         start: { ...start },
         end: { ...end },
         width,
